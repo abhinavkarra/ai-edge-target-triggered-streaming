@@ -1,5 +1,6 @@
-opencv-python
-opencv-contrib-python
-numpy
-ultralytics
-deepface
+numpy==2.0.2
+opencv-contrib-python==5.1.0.95
+ultralytics==8.4.123
+deepface==0.0.105
+psutil==7.2.2
+boto3==1.42.97

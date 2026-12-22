@@ -18,20 +18,24 @@ requires HTTPS or localhost.
 
 For the local Python console, see [DEMO.md](DEMO.md).
 
-For the current webcam and event dashboard demo, see [DEMO.md](DEMO.md).
+The local Python console supports uploaded drone clips and webcam input, live
+person/object overlays, event filters, retention controls, performance and
+bandwidth analytics, and annotation-based evaluation. See [DEMO.md](DEMO.md)
+for cross-platform setup, dataset instructions, and evaluation steps.
 
 ##  Overview
-This project demonstrates an **Edge AI system** that intelligently controls **when video data is streamed to the cloud**.  
-Unlike traditional surveillance or drone systems that continuously upload video, this system activates cloud streaming **only when a designated target person is detected**, thereby reducing unnecessary data transmission.
+This project demonstrates an **Edge AI system** that processes video locally and optionally uploads a JPEG snapshot when a designated target person is confirmed. It does not stream continuous video to AWS.
 
-The project simulates a **drone-to-cloud pipeline** using a webcam, focusing on **edge-side decision making** rather than continuous cloud recording.
+The project supports a local simulation by default and an opt-in AWS S3
+destination for confirmed target snapshots from uploaded drone footage or a
+webcam.
 
 ---
 
 ##  Key Idea
-> **Cloud streaming is event-driven and target-triggered, not continuous.**
+> **Optional cloud transfer is event-triggered and target-only, not continuous video streaming.**
 
-The camera remains active at all times, but data is streamed to the cloud **only after identity verification of the target person at the edge**.
+Video is analyzed on this computer. When target identity is confirmed at the edge, the app can upload that target's JPEG snapshot to S3; it does not upload the video or unrelated events.
 
 ---
 
@@ -45,29 +49,50 @@ Edge AI Processing
 Decision Engine
 (Target Detected?)
 ↓
-Conditional Cloud Streaming
-(Target Frames Only)
+Optional AWS S3 Upload
+(Confirmed Target JPEG Only)
 ```
 
 ---
 
 ##  Features
 - YOLOv8-based person detection
+- Frame-by-frame drone video and webcam input
+- Person, vehicle, and device event snapshots with date/category filters
 - Face-based identity verification
 - Temporal voting (70% rule) for stability
-- Target-triggered cloud streaming
+- Optional target-triggered AWS S3 JPEG uploads
 - Edge-side event storage
-- Simulated cloud storage using local directory
-- Bandwidth-efficient edge filtering
+- Local cloud simulation by default
+- Bandwidth and performance analytics with experiment comparisons
+- Annotation-based evaluation reports with explicit consent confirmation
+- Per-item data retention controls
 
 ---
 
-##  Cloud Simulation
-Cloud streaming is **simulated** using a local directory named `cloud/`.
+## Cloud storage
+The default cloud simulation writes confirmed target snapshots to the local
+`cloud/` directory. To use AWS, enable **Upload confirmed snapshots to AWS
+S3** in target-matching mode. Only confirmed target JPEG snapshots are sent;
+videos, general person detections, and other events remain local.
 
-- Frames are saved to the cloud **only when the target is confirmed**
-- Audience and irrelevant frames are **dropped at the edge**
-- This abstraction can be replaced with real cloud services (AWS, Firebase, REST APIs)
+Set the bucket and optional object prefix before launching the console:
+
+```bash
+export EDGE_S3_BUCKET=your-private-bucket
+export EDGE_S3_PREFIX=target-events/
+export AWS_DEFAULT_REGION=us-west-2
+python -m edge.web_app
+```
+
+On Windows PowerShell, use `$env:EDGE_S3_BUCKET`, `$env:EDGE_S3_PREFIX`, and
+`$env:AWS_DEFAULT_REGION` instead. Boto3 uses the standard AWS credential
+chain, such as an instance/task role or a configured AWS CLI profile; never
+put AWS keys in the browser or source code. Grant the identity `s3:PutObject`
+and `s3:DeleteObject` for the chosen prefix. For versioned buckets, also grant
+`s3:DeleteObjectVersion`; retention deletes the uploaded version when S3
+returns its version ID. Payload metrics count JPEG bytes and exclude
+HTTP/TLS overhead.
 
 ---
 ```
@@ -77,13 +102,16 @@ Ai Edge/
 ├── edge/ # Core edge AI logic
 │ ├── edge_computing.py
 │ ├── face_matcher.py
-│ ├── face_test.py
-│ └── test_yolo.py
+│ ├── event_store.py
+│ ├── metrics.py
+│ ├── evaluate.py
+│ └── web_app.py
 │
 ├── targets/ # Target reference images
 ├── cloud/ # Simulated cloud storage (ignored by git)
 ├── events/ # Edge-side events (ignored by git)
-├── dashboard/ # (Planned) analytics & monitoring
+├── web/ # Local console interface
+├── tests/ # Python and browser tests
 │
 ├── yolov8n.pt # YOLOv8 model
 ├── README.md
@@ -93,42 +121,28 @@ Ai Edge/
 
 ---
 
-## ▶️ How to Run
-```bash
-1️⃣ Create virtual environment
+## Run the local demo
 
-python -m venv .venv
-
-2️⃣ Activate environment
-# Windows
-.venv\Scripts\activate
-
-3️⃣ Install dependencies
-pip install -r requirements.txt
-
-4️⃣ Run edge system
-python -m edge.edge_computing
-Press Q to exit.
-```
+See [DEMO.md](DEMO.md) for Windows, macOS, and Linux setup; drone footage and
+webcam instructions; analytics; evaluation; and test commands.
 ## 📸 Demo Output
 
-### Target-triggered Cloud Streaming
+### Target-triggered Snapshot Upload
 ![Target Streaming](dashboard/Output/output-1.png)
 
-This output shows:
+This output illustrates the target-matching flow. When the AWS option is enabled:
 - Edge-side identity verification
-- Streaming starts only when target is detected
-- Frames selectively streamed to cloud
+- Only confirmed target JPEG snapshots are uploaded
+- Continuous video and unrelated events are not sent to S3
 ## 📸 Demo Outputs
 
-### 🎯 Target-Person Triggered Streaming
+### 🎯 Target-Person Triggered Snapshot
 ![Target Streaming](dashboard/Output/output(target).png)
 
 This output demonstrates:
-- Target face successfully trained at the edge
-- Streaming starts **only when the target person is detected**
-- Frames are selectively streamed to the cloud
-- Streaming stops immediately when the target is lost
+- Target reference matching at the edge
+- An optional JPEG snapshot upload occurs **only after target confirmation**
+- No continuous video stream is sent to the cloud
 
 ---
 
@@ -138,13 +152,13 @@ This output demonstrates:
 This output demonstrates:
 - Edge-side detection of non-target objects (electronics)
 - Events are logged locally at the edge
-- **No cloud streaming occurs** for non-target entities
-- Unnecessary data is filtered before reaching the cloud
+- Non-target entities are never uploaded to S3
+- Only confirmed target snapshots can leave the edge
 
 ### ✅  Version Information
 ```
 v1.0.0 — Stable Release
-Target-triggered cloud streaming
+Target-triggered cloud snapshot upload
 
 Edge-side identity verification
 
@@ -152,15 +166,9 @@ Bandwidth-aware filtering
 ```
 ### ✅ Future Work (v2.0)
 ```
-Dashboard analytics (bandwidth statistics)
-
-Target-only cloud streaming refinement
-
-Real cloud backend integration
-
-Visualization dashboard
-
 Multi-target support
+
+Drone-dataset fine-tuning and tracking
 ```
 
 ### ✅ Academic Relevance

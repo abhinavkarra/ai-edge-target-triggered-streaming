@@ -26,15 +26,36 @@
 
   <main class="shell">
     <div class="intro"><div><div class="eyebrow">WORKSPACE / DETECTION</div>
-      <h1>Detection dashboard</h1><p>Configure your reference and monitor the edge pipeline.</p></div>
+      <h1>Detection dashboard</h1><p>Process drone footage or a live camera on this computer.</p></div>
       <div id="run-status" class="status"><span class="dot"></span><span>Stopped</span></div>
     </div>
     <div id="notice" class="notice" role="status" hidden></div>
+    <section class="panel analytics-panel">
+      <div class="panel-heading"><span class="icon"><svg><use href="#i-list"/></svg></span>
+        <div><h2>Bandwidth and performance</h2><p>Live run metrics and saved experiment comparisons</p></div>
+      </div>
+      <div id="metrics-cards" class="metrics-cards"></div>
+      <p class="metrics-note" id="metrics-note">No benchmark run yet. Metrics are local estimates; this demo does not send footage over a network.</p>
+      <div class="charts">
+        <div><h3>Inference FPS by run</h3><canvas id="fps-chart" height="180"></canvas></div>
+        <div><h3>Estimated bytes saved by run</h3><canvas id="bandwidth-chart" height="180"></canvas></div>
+      </div>
+      <div id="run-labels" class="run-labels"></div>
+    </section>
     <div class="workspace">
       <aside class="panel settings">
         <div class="panel-heading"><span class="icon"><svg><use href="#i-sliders"/></svg></span>
           <div><h2>Configuration</h2><p>Set up a detection session</p></div></div>
         <section>
+          <div class="section-title"><svg><use href="#i-screen"/></svg><h3>Detection mode</h3></div>
+          <label for="mode" class="field-label">What should detection focus on?</label>
+          <select id="mode">
+            <option value="people">Detect all people</option>
+            <option value="target">Match one target person's face</option>
+          </select>
+          <p id="mode-help" class="help">Detects visible people without identity matching. Use this for general people detection.</p>
+        </section>
+        <section id="target-section" hidden>
           <div class="section-title"><svg><use href="#i-user"/></svg><h3>Target reference</h3></div>
           <p class="help">Choose a clear photo containing one face.</p>
           <div class="reference">
@@ -43,18 +64,58 @@
           </div>
           <button id="upload-button" class="upload" type="button"><svg><use href="#i-upload"/></svg> Upload photo</button>
           <input id="file" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+          <button id="delete-target" class="danger" type="button" disabled>Delete selected reference</button>
           <p class="help">JPG, PNG or WebP · up to 8 MB each</p>
-        </section>
-        <section>
-          <div class="section-title"><svg><use href="#i-screen"/></svg><h3>Electronics events</h3></div>
-          <div class="toggle-row"><div><strong>Detect electronics</strong><p class="help">Log phones, laptops and other supported devices.</p></div>
-            <label class="switch"><input id="electronics" type="checkbox" checked><span></span><span class="sr-only">Detect electronics</span></label>
+          <div class="toggle-row"><div><strong>Upload confirmed snapshots to AWS S3</strong>
+            <p class="help">Optional. Sends only confirmed target JPEG snapshots, not video or other events. Configure AWS credentials outside this page.</p></div>
+            <label class="switch"><input id="s3-upload" type="checkbox"><span></span><span class="sr-only">Upload target snapshots to AWS S3</span></label>
           </div>
         </section>
         <section>
-          <div class="section-title"><svg><use href="#i-camera"/></svg><h3>Camera source</h3></div>
-          <label for="camera" class="field-label">Camera index</label>
-          <select id="camera"><option value="0">0 · Default camera</option><option value="1">1 · Second camera</option><option value="2">2 · Third camera</option></select>
+          <div class="section-title"><svg><use href="#i-screen"/></svg><h3>Other events</h3></div>
+          <div class="toggle-row"><div><strong>Log people, vehicles, and devices</strong><p class="help">Includes detected people, cars, phones, laptops, and common bag classes.</p></div>
+            <label class="switch"><input id="events-enabled" type="checkbox" checked><span></span><span class="sr-only">Log detected events</span></label>
+          </div>
+        </section>
+        <section>
+          <div class="section-title"><svg><use href="#i-list"/></svg><h3>Experiment labels</h3></div>
+          <label for="model" class="field-label">Detection model</label>
+          <select id="model">
+            <option value="yolov8s.pt">YOLOv8s · standard</option>
+            <option value="yolov8n.pt">YOLOv8n · lightweight</option>
+            <option value="yolov8s-world.pt">YOLO-World · custom labels</option>
+          </select>
+          <div id="world-settings" hidden>
+            <label for="world-classes" class="field-label">Classes to detect (comma-separated)</label>
+            <input id="world-classes" class="text-field" value="person, phone, pen, bag, laptop, car" maxlength="400">
+            <p class="help">YOLO-World can search text labels. Its weights download on first use; small or distant objects may still be missed.</p>
+          </div>
+          <label for="experiment" class="field-label">Experiment</label>
+          <input id="experiment" class="text-field" value="demo" maxlength="80">
+          <label for="condition" class="field-label">Condition / environment</label>
+          <input id="condition" class="text-field" value="default" maxlength="80">
+        </section>
+        <section>
+          <div class="section-title"><svg><use href="#i-camera"/></svg><h3>Video source</h3></div>
+          <label for="source" class="field-label">Choose footage input</label>
+          <select id="source"><option value="video">Uploaded drone footage</option><option value="camera">Webcam</option></select>
+          <div id="video-source">
+            <label for="video" class="field-label">Uploaded video</label>
+            <select id="video"></select>
+            <button id="upload-video-button" class="upload" type="button">Upload drone video</button>
+            <input id="video-file" type="file" accept="video/mp4,video/quicktime,video/x-msvideo,video/x-matroska,video/webm" hidden>
+            <p class="help">MP4, MOV, AVI, MKV, or WebM · up to 512 MB</p>
+            <button id="delete-video" class="danger" type="button" disabled>Delete selected clip</button>
+          </div>
+          <div id="video-analysis" class="video-analysis">
+            <label class="frame-setting"><input id="every-frame" type="checkbox" checked>
+              Analyze every frame (slower, recommended)</label>
+            <p class="help">Uploaded clips use higher-resolution inference. Processing may take longer than the video duration.</p>
+          </div>
+          <div id="camera-source" hidden>
+            <label for="camera" class="field-label">Camera index</label>
+            <select id="camera"><option value="0">0 · Default camera</option><option value="1">1 · Second camera</option><option value="2">2 · Third camera</option></select>
+          </div>
         </section>
         <div class="actions"><button id="start" class="primary">▶ &nbsp; Start detection</button><button id="stop" class="secondary" disabled>■ &nbsp; Stop</button></div>
       </aside>
@@ -62,20 +123,35 @@
       <div class="monitor">
         <section class="panel preview-panel">
           <div class="panel-heading"><span class="icon"><svg><use href="#i-camera"/></svg></span>
-            <div><h2>Camera preview</h2><p>Annotated output from the edge model</p></div>
+            <div><h2>Video preview</h2><p>Annotated frames from the selected source</p></div>
             <span id="live-badge" class="badge">OFFLINE</span>
           </div>
           <div class="viewport">
             <img id="preview" alt="Live annotated camera preview" hidden>
             <div id="empty-preview" class="preview-empty"><span class="camera-circle"><svg><use href="#i-camera"/></svg></span>
-              <strong>Camera is offline</strong><p>Start detection to see the live preview.</p></div>
+              <strong>Video is stopped</strong><p>Start detection to see the annotated preview.</p></div>
           </div>
-          <div class="preview-footer"><span><span class="dot"></span> Local processing</span><span>Preview stays on this computer</span></div>
+          <div class="preview-footer"><span><span class="dot"></span> Local processing</span><span>Video stays on this computer</span></div>
         </section>
         <section class="panel events-panel">
           <div class="panel-heading"><span class="icon"><svg><use href="#i-list"/></svg></span>
-            <div><h2>Recent events</h2><p>Target and electronics records</p></div>
-            <span id="event-count" class="count">0 events</span></div>
+            <div><h2>Recent events</h2><p>People, vehicle, and device snapshots</p></div>
+            <span id="event-count" class="count">0 events</span>
+            <button id="clear-events" class="danger" type="button">Clear events</button></div>
+          <div class="event-filters">
+            <label>From <input id="event-start" type="date"></label>
+            <label>To <input id="event-end" type="date"></label>
+            <label>Category
+              <select id="event-category">
+                <option value="">All categories</option><option>target</option><option>person</option>
+                <option>car</option><option>bus</option><option>bicycle</option><option>motorcycle</option>
+                <option>truck</option><option>train</option><option>boat</option><option>traffic light</option>
+                <option>stop sign</option><option>cell phone</option><option>laptop</option><option>tv</option>
+                <option>keyboard</option><option>mouse</option><option>remote</option>
+                <option>backpack</option><option>handbag</option><option>suitcase</option>
+              </select>
+            </label>
+          </div>
           <div id="events" class="events"></div>
         </section>
       </div>

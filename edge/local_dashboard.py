@@ -47,7 +47,7 @@ refresh(); setInterval(refresh,3000);
 </script></body></html>"""
 
 
-def recent_events():
+def recent_events(label=None, start_date=None, end_date=None):
     records = []
     for path in EVENTS.glob("*.json"):
         if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
@@ -55,6 +55,13 @@ def recent_events():
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             if record.get("id") == path.stem:
+                event_date = record.get("timestamp", "")[:10]
+                if label and record.get("label") != label:
+                    continue
+                if start_date and event_date < start_date:
+                    continue
+                if end_date and event_date > end_date:
+                    continue
                 records.append(record)
         except (OSError, ValueError):
             continue

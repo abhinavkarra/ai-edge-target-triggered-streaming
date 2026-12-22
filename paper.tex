@@ -1,0 +1,347 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{url}
+
+\title{An Edge-First Pipeline for Event-Triggered Video Analytics}
+
+\author{
+\IEEEauthorblockN{First Author Name}
+\IEEEauthorblockA{
+\textit{Department, Institution}\\
+City, Country\\
+author@example.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Edge video analytics can reduce the need to transmit continuous camera
+streams, but practical deployments must balance detection coverage, latency,
+and limited compute. This paper describes a reproducible local prototype for
+event-triggered video analysis. The system combines YOLO-based object
+detection, optional reference-face matching, temporal event confirmation,
+local snapshot storage, and a simulated cloud sink by default. An explicit
+opt-in can upload confirmed target JPEG snapshots to AWS S3; this path never
+uploads video. Uploaded clips can be processed sequentially so that every
+frame is evaluated, while live sources
+use a latest-frame worker to avoid an unbounded inference queue. In a
+single-clip engineering pilot, a 124-frame, 1920-by-1080 video was processed
+with no skipped frames at 6.33 inference frames per second and 143.19 ms mean
+inference latency. The detector returned between five and nine person boxes
+per frame under the high-resolution setting. Because the clip has no
+ground-truth annotations and the test hardware was not fully characterized,
+these observations measure execution behavior only; they do not establish
+precision, recall, or counting accuracy. The prototype demonstrates an
+implementable edge-first workflow and provides a basis for a controlled,
+consent-based evaluation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+edge computing, video analytics, object detection, event-triggered streaming,
+drone vision
+\end{IEEEkeywords}
+
+\section{Introduction}
+Video applications commonly transmit a continuous stream even when only a
+small fraction of frames contain events of interest. Edge computing offers an
+alternative: perform inference near the camera and retain or forward selected
+results. This design can reduce unnecessary external traffic, although its
+benefits depend on the workload, hardware, detector, and event policy.
+
+Drone and mobile-camera footage presents an additional challenge. Objects may
+be small, partially occluded, or viewed at unusual scales. Benchmarks such as
+VisDrone document these conditions and provide annotated aerial imagery and
+video for systematic evaluation \cite{zhu2018}. A general-purpose detector
+can be useful for a prototype, but it should not be assumed to provide
+drone-domain accuracy.
+
+This paper documents an edge-first prototype that processes uploaded clips or
+a webcam locally. It supports generic person detection, optional matching
+against one reference face, configurable object labels through an
+open-vocabulary model, temporally confirmed event snapshots, and either a
+local simulation or opt-in AWS S3 uploads of confirmed target snapshots. The
+work is an implementation and preliminary runtime study; it does not propose
+a new detector or claim
+state-of-the-art accuracy. AWS S3 integration is optional and was not used
+for the reported pilot measurements.
+
+The paper makes three limited contributions:
+\begin{enumerate}
+  \item It describes a complete local pipeline that separates all-person
+  detection from matching one reference identity.
+  \item It provides two frame-processing policies: sequential processing for
+  uploaded clips and latest-frame processing for live sources.
+  \item It reports a small, explicitly unannotated execution study and
+  identifies the measurements required for a valid accuracy evaluation.
+\end{enumerate}
+
+\section{Related Work}
+YOLO frames object detection as a single network prediction over an image and
+was designed for efficient inference \cite{redmon2016}. The implementation
+described here uses Ultralytics YOLOv8 models; the YOLO paper is relevant
+background, not a claim that YOLOv8 reproduces the original architecture.
+
+For aerial footage, VisDrone provides image and video detection and tracking
+tasks with annotations and challenging variations in scale, occlusion, and
+pose \cite{zhu2018}. The prototype's pilot clip is not part of a benchmark
+split and has no labels, so its outputs cannot be compared directly with
+VisDrone metrics.
+
+Closed-set detectors are constrained by their trained class vocabulary.
+YOLO-World adds open-vocabulary detection using text-conditioned classes
+\cite{cheng2024}; the prototype exposes it as an optional way to request
+labels that are absent from the bundled COCO model. Text prompts do not
+guarantee reliable detection, especially for small or blurred objects.
+
+The optional identity-matching path uses SFace embeddings, a face-recognition
+method designed to improve robustness to imperfect training data
+\cite{zhong2022}. This path answers whether a sufficiently visible face
+resembles one supplied reference; it is not multi-person identity discovery
+or a substitute for generic person detection.
+
+\section{Problem Statement}
+Let a video be a sequence of frames
+$X=\{x_1,x_2,\ldots,x_F\}$. For each analyzed frame $x_t$, the detector
+returns a set
+\begin{equation}
+D_t=\{(c_i,b_i,s_i)\}_{i=1}^{n_t},
+\end{equation}
+where $c_i$ is a class label, $b_i$ is a bounding box, and $s_i$ is a
+confidence score. The system must display detections and optionally persist
+event snapshots while avoiding unnecessary external video transfer.
+
+Two distinct user tasks are supported:
+\begin{itemize}
+  \item \textit{Person detection}: report all person boxes in each analyzed
+  frame. This is not unique-person tracking or an exact headcount over time.
+  \item \textit{Reference matching}: compare detected person crops with one
+  reference face and mark a match when the configured threshold and temporal
+  voting rule are satisfied. This identifies at most the supplied reference,
+  not every person in the scene.
+\end{itemize}
+
+For offline clips, the desired processing invariant is $P=F$, where $P$ is
+the number of frames passed to inference. For live sources, the system
+prioritizes low queueing delay and may drop frames if inference cannot keep
+pace. The prototype's central engineering question is therefore how to expose
+this coverage/latency trade-off and measure it without conflating raw
+detections with accuracy.
+
+\section{System and Method}
+\subsection{Architecture}
+The application has a capture process, an inference component, a decision
+layer, and local storage. Video frames are decoded with OpenCV. YOLOv8
+performs person and supported-object detection; YOLO-World can instead
+evaluate user-provided text labels. An optional face-matching component
+compares isolated person crops against a reference image. Confirmed events
+are written to local storage. Target snapshots are written to a local
+simulated sink by default; an explicit option uploads confirmed target JPEGs
+to S3.
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.92\columnwidth}
+\centering
+Video source\\
+$\downarrow$\\
+Frame capture and selected processing policy\\
+$\downarrow$\\
+YOLOv8 / optional YOLO-World detection\\
+$\downarrow$\\
+Person display and temporal event confirmation\\
+$\downarrow$\\
+Local event snapshots / simulated or optional S3 target sink
+\end{minipage}}
+\caption{Local processing and event-storage pipeline. The default target sink
+is a local directory; optional S3 uploads contain confirmed target JPEGs
+only, not continuous video.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Frame Processing}
+In sequential video mode, each decoded frame is passed directly to the
+detector before the next frame is read. The uploaded-video interface enables
+this mode by default and uses a 1280-pixel inference size with confidence
+threshold $0.25$. This policy removes frame dropping within the application,
+but it does not guarantee real-time throughput: inference may run more slowly
+than the source frame rate.
+
+For live sources or when the user selects low-latency mode, a worker processes
+the most recent pending frame rather than accumulating a queue. If capture
+rate exceeds inference rate, intermediate frames can be overwritten and
+skipped. The application measures captured and processed frame counts
+separately so this behavior is observable.
+
+\subsection{Detection and Events}
+The standard detector uses pretrained YOLOv8 weights. The optional
+YOLO-World mode accepts comma-separated text classes. Person detections are
+shown independently of identity matching. In the reference-matching path,
+face similarity is checked every third processed frame. A candidate must
+exceed the configured similarity threshold (default $0.7$), and temporal
+voting requires at least three positive checks in a five-sample window.
+Consequently, a distant or occluded face may not be identifiable even when a
+person box is detected.
+
+For event storage, a class must be present in three consecutive processed
+frames before an event snapshot is saved. A five-second per-class cooldown
+limits repeated snapshots. Other-person snapshots are local. Confirmed
+reference-match snapshots are written to the simulated directory by default;
+with S3 explicitly enabled and configured, only those target JPEG snapshots
+are uploaded. The video itself and non-target events remain local.
+
+\subsection{Measurements}
+The dashboard records captured and processed frames, capture and inference
+rates, mean and 95th-percentile inference latency, process CPU usage, and
+local or S3 JPEG payload byte estimates. S3 byte counts exclude HTTP/TLS
+overhead. These software-level metrics are not a substitute for packet
+capture, power measurement, or annotated detection evaluation.
+
+\section{Experimental Setup}
+\subsection{Pilot Clip}
+The engineering pilot used one user-supplied clip with 124 frames at
+1920-by-1080 resolution and a reported source rate of 30 frames per second.
+The clip was processed locally using YOLOv8s in person-detection mode, with
+all-frame processing enabled, confidence threshold $0.25$, and inference
+size 1280. The video was not annotated for this study. Its participant
+consent and publication status were not established here; the clip is
+therefore described only as a local software smoke test, not as a
+publication-ready human-subject dataset.
+
+\subsection{Software and Reproducibility}
+The implementation is Python-based and uses OpenCV, Ultralytics, DeepFace,
+and a browser console. The application dependencies are pinned in the
+repository. The test suite checks detection logic, event storage, video
+uploads, and web-console behavior. Exact CPU/GPU model, memory, operating
+system build, and background workload were not captured with the pilot
+metrics, limiting hardware-level reproducibility.
+
+\subsection{Metrics}
+The pilot reports:
+\begin{itemize}
+  \item \textit{Frame coverage}: processed frames divided by captured frames.
+  \item \textit{Inference throughput}: processed frames divided by run time.
+  \item \textit{Inference latency}: mean and 95th-percentile model-call time.
+  \item \textit{Observed person-box count}: raw detector boxes per frame.
+\end{itemize}
+Precision, recall, F1-score, mean average precision, identity verification
+accuracy, and count error require ground-truth annotations and are not
+reported.
+
+\section{Results}
+The sequential application run captured and processed all 124 frames. Its
+measured inference throughput was below the 30-frame-per-second source rate,
+so the clip took longer to analyze than its playback duration. Table
+\ref{tab:pilot} reports the observed execution and person-box outputs.
+
+\begin{table}[t]
+\centering
+\caption{Single-clip pilot observations. Person-box counts are raw model
+outputs, not true-positive counts.}
+\label{tab:pilot}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Measure & Observation\\
+\midrule
+Input frames & 124\\
+Input resolution and rate & 1920$\times$1080, 30 fps\\
+Frames processed & 124 (100\%)\\
+Inference throughput & 6.33 fps\\
+Mean inference latency & 143.19 ms\\
+95th-percentile latency & 157.45 ms\\
+Person boxes/frame, 1280 / 0.25 & 5--9 (median 7)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For context, a separate per-frame inference pass with the same YOLOv8s
+weights at inference size 640 and confidence threshold $0.40$ returned
+5--8 person boxes per frame (median 6) on this clip. The 1280 / 0.25 setting
+returned 5--9 (median 7). Since no labels were available, the higher box
+count cannot be interpreted as higher accuracy; it may include additional
+true detections, background people, duplicates, or false positives.
+
+The pilot supports two narrow conclusions. First, the sequential path
+achieved complete frame coverage for this clip. Second, increasing inference
+size and lowering confidence changed the number of proposed boxes while
+reducing throughput. The experiment does not establish that the approach
+correctly counts the five intended participants or improves precision or
+recall.
+
+\section{Discussion}
+The measured 6.33 inference frames per second is substantially below the
+30-frame-per-second input rate. Sequential processing preserves coverage by
+extending processing time rather than skipping frames. Latest-frame mode
+offers the opposite trade-off and must not be used when exhaustive offline
+analysis is required.
+
+The person-box count is not an exact participant count. A detector reports
+boxes for every visible person-like instance, potentially including
+background people and duplicate or false detections. If an application needs
+the number of unique people over a clip, it requires tracking and a clearly
+defined counting region or line-crossing rule, followed by evaluation against
+annotated ground truth. Matching one reference face is a different task and
+should not be presented as identifying all scene participants.
+
+\subsection{Limitations and Ethics}
+This study uses a single unannotated clip and one pretrained detector
+configuration. It has no controlled baseline study, repeated runs, confidence
+intervals, dataset split, energy measurement, or independently measured
+network traffic. The bundled COCO-trained model is not specialized for drone
+imagery. YOLO-World is available in the software but was not used in the
+reported pilot.
+
+Video containing people should be collected and evaluated only with
+appropriate consent, institutional review where required, data minimization,
+and retention controls. The reported clip is not asserted to satisfy these
+requirements for publication. Reference-face matching should be limited to
+consenting participants and should not be used as the sole basis for
+consequential decisions.
+
+\section{Conclusion and Future Work}
+This paper described a local, edge-first prototype for person and object
+detection, optional reference-face matching, and event-triggered snapshot
+storage. A 124-frame pilot run processed every frame at 6.33 inference frames
+per second, but lacked the annotations needed to support accuracy claims.
+The observed person boxes demonstrate detector output, not validated
+headcounts.
+
+Future work should evaluate consented and annotated clips, include
+VisDrone-compatible training and test splits, compare closed-set and
+open-vocabulary detectors, and report precision, recall, F1, mAP, and
+counting error. It should also measure energy and network traffic on
+documented hardware and evaluate a tracking-based counting method when unique
+people, rather than per-frame boxes, are the target.
+
+\begin{thebibliography}{00}
+
+\bibitem{redmon2016}
+J. Redmon, S. Divvala, R. Girshick, and A. Farhadi,
+``You Only Look Once: Unified, Real-Time Object Detection,''
+in \textit{Proc. IEEE Conference on Computer Vision and Pattern Recognition},
+2016, pp. 779--788.
+
+\bibitem{zhu2018}
+P. Zhu, L. Wen, X. Bian, H. Ling, and Q. Hu,
+``Vision Meets Drones: A Challenge,''
+arXiv:1804.07437, 2018. [Online]. Available:
+\url{https://arxiv.org/abs/1804.07437}
+
+\bibitem{cheng2024}
+T. Cheng, L. Song, Y. Ge, W. Liu, X. Wang, and Y. Shan,
+``YOLO-World: Real-Time Open-Vocabulary Object Detection,''
+arXiv:2401.17270, 2024. [Online]. Available:
+\url{https://arxiv.org/abs/2401.17270}
+
+\bibitem{zhong2022}
+Y. Zhong, W. Deng, J. Hu, D. Zhao, X. Li, and D. Wen,
+``SFace: Sigmoid-Constrained Hypersphere Loss for Robust Face Recognition,''
+arXiv:2205.12010, 2022. [Online]. Available:
+\url{https://arxiv.org/abs/2205.12010}
+
+\end{thebibliography}
+
+\end{document}
